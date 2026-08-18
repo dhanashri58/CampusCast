@@ -1,0 +1,16 @@
+{
+  "name": "campuscast-server",
+  "version": "1.0.0",
+  "description": "CampusCast Node.js Backend Server - Reliable Network-Based Emergency Alert & Acknowledgement System",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "mysql2": "^3.9.7",
+    "ws": "^8.17.0"
+  }
+}
