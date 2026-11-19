@@ -11,12 +11,18 @@ class CampusSocket {
   }
 
   connect(user, token) {
+    // If a socket is already open for a DIFFERENT user, tear it down first.
+    // This prevents a stale socket from remaining associated with the previous
+    // user when the same tab logs in as someone else.
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
-      return;
+      const sameUser = this.user && user && this.user.id === user.id;
+      if (sameUser) return; // already connected as this user — nothing to do
+      // Different user: disconnect cleanly before reconnecting
+      this.disconnect();
     }
 
     this.user = user;
-    this.token = token || localStorage.getItem('campuscast_token');
+    this.token = token || sessionStorage.getItem('campuscast_token');
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const host = window.location.hostname || 'localhost';

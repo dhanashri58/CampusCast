@@ -26,18 +26,10 @@ export default function LoginPage() {
     }
   };
 
-  const handleDemoPreset = async (presetUser, presetPass) => {
+  const handleDemoPreset = (presetUser, presetPass) => {
     setUsername(presetUser);
     setPassword(presetPass);
     setError(null);
-    const res = await login(presetUser, presetPass);
-    if (res.success) {
-      if (res.user.role === 'ADMIN') {
-        navigate('/admin');
-      } else {
-        navigate('/student');
-      }
-    }
   };
 
   return (

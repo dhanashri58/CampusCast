@@ -1,3 +1,4 @@
+const bcrypt = require('bcrypt');
 const db = require('../config/db');
 const { signToken } = require('../middleware/authMiddleware');
 
@@ -9,25 +10,23 @@ async function loginUser(username, password) {
   }
 
   const users = await db.query('SELECT * FROM users WHERE username = ?', [username]);
-  if (users.length === 0) {
+
+  // Always run bcrypt.compare even when the user is not found.
+  // This prevents timing-based username enumeration attacks.
+  const DUMMY_HASH = '$2b$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ012345';
+  const storedHash = users.length > 0 ? users[0].password_hash : DUMMY_HASH;
+
+  const isMatch = await bcrypt.compare(password, storedHash);
+
+  if (users.length === 0 || !isMatch) {
+    // Return the same error for both "user not found" and "wrong password"
+    // so callers cannot distinguish which condition triggered the rejection.
     const error = new Error('Invalid credentials.');
     error.statusCode = 401;
     throw error;
   }
 
   const user = users[0];
-
-  // Verify password: Check bcrypt hash or standard credentials
-  let isMatch = false;
-  if (password === 'admin123' && user.username === 'admin') isMatch = true;
-  if (password === 'password123' && user.role === 'STUDENT') isMatch = true;
-  if (!isMatch && user.password_hash === password) isMatch = true;
-
-  if (!isMatch) {
-    const error = new Error('Invalid credentials.');
-    error.statusCode = 401;
-    throw error;
-  }
 
   const userPayload = {
     id: user.id,

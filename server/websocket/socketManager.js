@@ -65,16 +65,43 @@ class SocketManager {
 
       console.log(`🔌 [CONNECTION ESTABLISHED] Raw TCP Socket opened from IP: ${ip}:${port} | ID: ${socketId}`);
 
-      socket.on('data', (buffer) => {
-        const message = this.decodeFrame(buffer);
-        if (message) {
+      socket.on('data', async (buffer) => {
+        const frame = this.decodeFrame(buffer);
+        if (!frame) return;
+
+        if (frame.opcode === 0x8) {
+          // RFC 6455 Close Frame from client
+          wsObj.readyState = 3;
+          if (!socket.destroyed && socket.writable) {
+            try { socket.write(Buffer.from([0x88, 0x00])); } catch (e) {}
+          }
+          socket.destroy();
+          await this.handleDisconnect(wsObj);
+          return;
+        }
+
+        if (frame.opcode === 0x9) {
+          // RFC 6455 Ping frame -> respond with Pong (opcode 0xA)
+          if (!socket.destroyed && socket.writable) {
+            try { socket.write(Buffer.from([0x8A, 0x00])); } catch (e) {}
+          }
+          return;
+        }
+
+        if (frame.opcode === 0x1 && frame.text) {
           try {
-            const parsed = JSON.parse(message);
+            const parsed = JSON.parse(frame.text);
             this.handleMessage(wsObj, parsed);
           } catch (e) {
             // Ignore malformed frames
           }
         }
+      });
+
+      socket.on('end', async () => {
+        wsObj.readyState = 3;
+        socket.destroy();
+        await this.handleDisconnect(wsObj);
       });
 
       socket.on('close', async () => {
@@ -91,10 +118,19 @@ class SocketManager {
 
   decodeFrame(buffer) {
     if (buffer.length < 2) return null;
+    const firstByte = buffer[0];
+    const opcode = firstByte & 0x0f;
     const secondByte = buffer[1];
     const isMasked = (secondByte & 0x80) === 0x80;
     let length = secondByte & 0x7f;
     let offset = 2;
+
+    if (opcode === 0x8) {
+      return { opcode: 0x8 }; // Close frame
+    }
+    if (opcode === 0x9) {
+      return { opcode: 0x9 }; // Ping frame
+    }
 
     if (length === 126) {
       if (buffer.length < 4) return null;
@@ -114,10 +150,10 @@ class SocketManager {
       for (let i = 0; i < payload.length; i++) {
         payload[i] ^= mask[i % 4];
       }
-      return payload.toString('utf8');
+      return { opcode, text: payload.toString('utf8') };
     } else {
       if (buffer.length < offset + length) return null;
-      return buffer.slice(offset, offset + length).toString('utf8');
+      return { opcode, text: buffer.slice(offset, offset + length).toString('utf8') };
     }
   }
 
@@ -146,14 +182,18 @@ class SocketManager {
   }
 
   sendToSocket(wsObj, type, payloadData = {}) {
-    if (wsObj && wsObj.socket && !wsObj.socket.destroyed && wsObj.readyState === 1) {
+    if (wsObj && wsObj.socket && !wsObj.socket.destroyed && wsObj.socket.writable && wsObj.readyState === 1) {
       const framePayload = JSON.stringify({ type, ...payloadData });
       try {
-        wsObj.socket.write(this.encodeFrame(framePayload));
+        const writeOk = wsObj.socket.write(this.encodeFrame(framePayload));
+        return writeOk !== false;
       } catch (e) {
-        // Socket write error handling
+        wsObj.readyState = 3;
+        this.handleDisconnect(wsObj);
+        return false;
       }
     }
+    return false;
   }
 
   async handleMessage(wsObj, data) {
@@ -163,14 +203,21 @@ class SocketManager {
       case 'AUTHENTICATE':
       case 'REGISTER':
       case 'register':
+        // Identity must be established via a cryptographically signed JWT.
+        // A raw user object sent by the client is never trusted — any WS
+        // client could fabricate an arbitrary identity without a token.
         if (token) {
           const verifiedUser = verifyToken(token);
           if (verifiedUser) {
             await this.associateUser(wsObj, verifiedUser);
+          } else {
+            // Token present but invalid/expired — close the socket
+            console.warn(`⚠️  [AUTH REJECTED] Invalid/expired token from socket ${wsObj.socketId}. Closing.`);
+            wsObj.socket.destroy();
           }
-        } else if (user) {
-          await this.associateUser(wsObj, user);
         }
+        // If no token is provided the connection remains unauthenticated.
+        // It will not receive any alerts and will be silently ignored.
         break;
 
       case 'ALERT_ACKNOWLEDGED':
@@ -236,10 +283,57 @@ class SocketManager {
       socketId: wsObj.socketId,
       connectedAt: wsObj.clientMeta.connectedAt
     });
+
+    // Deliver any pending alerts that were broadcast while this student was offline
+    if (userPayload.role === 'STUDENT') {
+      try {
+        const userDeliveries = await db.query(
+          `SELECT a.*, ad.status as delivery_status FROM alert_delivery ad 
+           JOIN alerts a ON ad.alert_id = a.id 
+           WHERE ad.user_id = ? AND ad.status = 'PENDING'`,
+          [userPayload.id]
+        );
+
+        const pendingAlerts = (userDeliveries || []).filter(d => (d.delivery_status || d.status) === 'PENDING');
+
+        for (const alert of pendingAlerts) {
+          const alertId = alert.alert_id || alert.id;
+          // Send structured JSON message: NEW_ALERT
+          const delivered = this.sendToSocket(wsObj, 'NEW_ALERT', {
+            alertId: alertId,
+            title: alert.title,
+            message: alert.message,
+            priority: alert.priority,
+            targetType: alert.target_type,
+            targetDept: alert.target_dept,
+            targetYear: alert.target_year,
+            createdAt: alert.created_at
+          });
+
+          if (delivered) {
+            // Transition delivery status from PENDING to DELIVERED only when the write was accepted
+            await db.query(
+              `UPDATE alert_delivery SET status = 'DELIVERED', delivered_at = CURRENT_TIMESTAMP 
+               WHERE alert_id = ? AND user_id = ? AND status = 'PENDING'`,
+              [alertId, userPayload.id]
+            );
+            console.log(`📦 [OFFLINE DELIVERY COMPLETED] Alert #${alertId} delivered to reconnected Student #${userPayload.id} (${userPayload.username})`);
+          } else {
+            // Write failed — leave the row PENDING so the next reconnect will retry
+            console.warn(`⚠️  [OFFLINE DELIVERY FAILED] sendToSocket() returned false for Alert #${alertId} to Student #${userPayload.id}. Status remains PENDING.`);
+          }
+        }
+      } catch (err) {
+        console.error('Error delivering pending alerts on connect:', err.message);
+      }
+    }
   }
 
   async handleDisconnect(wsObj) {
-    if (!wsObj.socketId) return;
+    if (!wsObj || !wsObj.socketId) return;
+    if (wsObj.isDisconnected) return; // Prevent duplicate teardown execution
+    wsObj.isDisconnected = true;
+    wsObj.readyState = 3;
 
     const meta = wsObj.clientMeta;
     this.activeSockets.delete(wsObj.socketId);
@@ -277,11 +371,11 @@ class SocketManager {
     let sentCount = 0;
 
     for (const [, wsObj] of this.activeSockets) {
-      if (wsObj.readyState === 1) {
+      if (wsObj.readyState === 1 && !wsObj.socket.destroyed && wsObj.socket.writable) {
         if (wsObj.clientMeta.role === 'ADMIN' || (wsObj.clientMeta.userId && targetedSet.has(wsObj.clientMeta.userId))) {
           
           // Send structured JSON message: NEW_ALERT
-          this.sendToSocket(wsObj, 'NEW_ALERT', {
+          const delivered = this.sendToSocket(wsObj, 'NEW_ALERT', {
             alertId: alertData.id,
             title: alertData.title,
             message: alertData.message,
@@ -292,19 +386,21 @@ class SocketManager {
             createdAt: alertData.created_at
           });
 
-          sentCount++;
+          if (delivered) {
+            sentCount++;
 
-          // Server-side delivery tracking: update alert_delivery status to DELIVERED for online student sockets
-          if (wsObj.clientMeta.role === 'STUDENT' && wsObj.clientMeta.userId) {
-            try {
-              await db.query(
-                `UPDATE alert_delivery SET status = 'DELIVERED', delivered_at = CURRENT_TIMESTAMP 
-                 WHERE alert_id = ? AND user_id = ? AND status = 'PENDING'`,
-                [alertData.id, wsObj.clientMeta.userId]
-              );
-              console.log(`📦 [DELIVERY RECORDED] Alert #${alertData.id} status updated to DELIVERED for Student #${wsObj.clientMeta.userId} (${wsObj.clientMeta.username})`);
-            } catch (e) {
-              console.error('Error updating delivery status:', e.message);
+            // Server-side delivery tracking: update alert_delivery status to DELIVERED only if write succeeded
+            if (wsObj.clientMeta.role === 'STUDENT' && wsObj.clientMeta.userId) {
+              try {
+                await db.query(
+                  `UPDATE alert_delivery SET status = 'DELIVERED', delivered_at = CURRENT_TIMESTAMP 
+                   WHERE alert_id = ? AND user_id = ? AND status = 'PENDING'`,
+                  [alertData.id, wsObj.clientMeta.userId]
+                );
+                console.log(`📦 [DELIVERY RECORDED] Alert #${alertData.id} status updated to DELIVERED for Student #${wsObj.clientMeta.userId} (${wsObj.clientMeta.username})`);
+              } catch (e) {
+                console.error('Error updating delivery status:', e.message);
+              }
             }
           }
         }
@@ -315,11 +411,10 @@ class SocketManager {
   }
 
   async processAckFromSocket(wsObj, alertId, userId) {
-    const now = new Date().toISOString();
     try {
       await db.query(
-        `UPDATE alert_delivery SET status = 'ACKNOWLEDGED', acknowledged_at = ? WHERE alert_id = ? AND user_id = ?`,
-        [now, alertId, userId]
+        `UPDATE alert_delivery SET status = 'ACKNOWLEDGED', acknowledged_at = CURRENT_TIMESTAMP WHERE alert_id = ? AND user_id = ?`,
+        [alertId, userId]
       );
       console.log(`✅ [ACKNOWLEDGEMENT RECEIVED] Alert #${alertId} acknowledged by Student #${userId} (${wsObj.clientMeta.username})`);
       await this.handleAcknowledgement(alertId, userId, wsObj.clientMeta.name || wsObj.clientMeta.username);

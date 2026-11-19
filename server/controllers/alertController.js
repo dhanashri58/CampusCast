@@ -43,7 +43,7 @@ async function getAlertById(req, res, next) {
       error.statusCode = 400;
       throw error;
     }
-    const alert = await alertService.getAlertById(alertId);
+    const alert = await alertService.getAlertById(alertId, req.user);
     return res.status(200).json({
       success: true,
       alert

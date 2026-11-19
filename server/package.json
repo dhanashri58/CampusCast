@@ -9,8 +9,12 @@
     "dev": "node server.js"
   },
   "dependencies": {
+    "bcrypt": "^6.0.0",
     "dotenv": "^16.4.5",
     "mysql2": "^3.9.7",
     "ws": "^8.17.0"
+  },
+  "allowScripts": {
+    "bcrypt@6.0.0": true
   }
 }

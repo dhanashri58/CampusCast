@@ -5,10 +5,10 @@ const AuthContext = createContext();
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => {
-    const saved = localStorage.getItem('campuscast_user');
+    const saved = sessionStorage.getItem('campuscast_user');
     return saved ? JSON.parse(saved) : null;
   });
-  const [token, setToken] = useState(() => localStorage.getItem('campuscast_token'));
+  const [token, setToken] = useState(() => sessionStorage.getItem('campuscast_token'));
   const [loading, setLoading] = useState(false);
 
   const login = async (username, password) => {
@@ -19,8 +19,8 @@ export function AuthProvider({ children }) {
         const { token: newToken, user: newUser } = res.data;
         setUser(newUser);
         setToken(newToken);
-        localStorage.setItem('campuscast_token', newToken);
-        localStorage.setItem('campuscast_user', JSON.stringify(newUser));
+        sessionStorage.setItem('campuscast_token', newToken);
+        sessionStorage.setItem('campuscast_user', JSON.stringify(newUser));
         return { success: true, user: newUser };
       }
       return { success: false, message: res.data.message || 'Login failed' };
@@ -35,8 +35,8 @@ export function AuthProvider({ children }) {
   const logout = () => {
     setUser(null);
     setToken(null);
-    localStorage.removeItem('campuscast_token');
-    localStorage.removeItem('campuscast_user');
+    sessionStorage.removeItem('campuscast_token');
+    sessionStorage.removeItem('campuscast_user');
   };
 
   return (

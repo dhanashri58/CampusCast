@@ -116,13 +116,29 @@ async function getAlertsForUser(user) {
   }
 }
 
-async function getAlertById(alertId) {
+async function getAlertById(alertId, requestingUser) {
   const alerts = await db.query('SELECT * FROM alerts WHERE id = ?', [alertId]);
   if (alerts.length === 0) {
-    const error = new Error(`Alert with ID ${alertId} not found.`);
+    const error = new Error('Alert not found.');
     error.statusCode = 404;
     throw error;
   }
+
+  // Students may only read alerts they were targeted for.
+  // Return the same generic 404 so no alert existence is leaked
+  // to users outside the targeted group.
+  if (requestingUser && requestingUser.role === 'STUDENT') {
+    const delivery = await db.query(
+      'SELECT id FROM alert_delivery WHERE alert_id = ? AND user_id = ?',
+      [alertId, requestingUser.id]
+    );
+    if (delivery.length === 0) {
+      const error = new Error('Alert not found.');
+      error.statusCode = 404;
+      throw error;
+    }
+  }
+
   return alerts[0];
 }
 
@@ -155,9 +171,9 @@ async function acknowledgeAlert(alertId, userId) {
   // Update status to ACKNOWLEDGED
   await db.query(
     `UPDATE alert_delivery 
-     SET status = 'ACKNOWLEDGED', acknowledged_at = ? 
+     SET status = 'ACKNOWLEDGED', acknowledged_at = CURRENT_TIMESTAMP 
      WHERE alert_id = ? AND user_id = ?`,
-    [now, alertId, userId]
+    [alertId, userId]
   );
 
   return {
