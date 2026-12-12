@@ -6,6 +6,25 @@ async function createAlert(req, res, next) {
     const adminId = req.user.id;
     const { alert, targetedStudents } = await alertService.createAndBroadcastAlert(adminId, req.body);
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    
     // Trigger real-time WebSocket push broadcast if socket manager is running
     const socketManager = getSocketManager();
     if (socketManager) {

@@ -7,6 +7,11 @@ let socketManagerInstance = null;
 class SocketManager {
   constructor(server) {
     this.server = server;
+
+
+
+
+    //Active Sockets Map
     this.activeSockets = new Map(); // socketId -> wsObj
     this.socketCounter = 1;
 
@@ -17,6 +22,15 @@ class SocketManager {
   init() {
     console.log('⚡ [SOCKET ENGINE] WebSocket Real-Time Manager active on TCP HTTP server.');
 
+
+
+
+
+
+
+
+
+//HTTP Upgrade Listener
     this.server.on('upgrade', (req, socket, head) => {
       const secKey = req.headers['sec-websocket-key'];
       if (!secKey) {
@@ -24,6 +38,9 @@ class SocketManager {
         return;
       }
 
+
+
+//RFC 6455 Handshake 3. Protocol Upgrade / RFC 6455 Handshake (Session/Application Layer)
       // Compute WebSocket Accept Key (RFC 6455 Handshake)
       const acceptKey = crypto
         .createHash('sha1')
@@ -39,6 +56,13 @@ class SocketManager {
       ];
 
       socket.write(headers.join('\r\n'));
+
+
+
+
+
+      // ephemeral port 2. Ephemeral Ports & Socket 4-Tuple (Transport Layer)
+
 
       const socketId = `sock_${Date.now()}_${this.socketCounter++}`;
       let ip = socket.remoteAddress || req.headers['x-forwarded-for'] || '127.0.0.1';
@@ -70,6 +94,15 @@ class SocketManager {
         if (!frame) return;
 
         if (frame.opcode === 0x8) {
+
+
+
+
+
+
+
+
+
           // RFC 6455 Close Frame from client
           wsObj.readyState = 3;
           if (!socket.destroyed && socket.writable) {
@@ -116,6 +149,13 @@ class SocketManager {
     });
   }
 
+
+
+
+
+
+
+//Raw Frame Decoding
   decodeFrame(buffer) {
     if (buffer.length < 2) return null;
     const firstByte = buffer[0];
@@ -148,6 +188,15 @@ class SocketManager {
       offset += 4;
       const payload = buffer.slice(offset, offset + length);
       for (let i = 0; i < payload.length; i++) {
+
+
+
+
+
+
+
+
+// 4. Bitwise XOR Masking / Frame Decoding (Data Framing)
         payload[i] ^= mask[i % 4];
       }
       return { opcode, text: payload.toString('utf8') };
@@ -157,6 +206,7 @@ class SocketManager {
     }
   }
 
+//Frame Encoding
   encodeFrame(text) {
     const payload = Buffer.from(text, 'utf8');
     const len = payload.length;

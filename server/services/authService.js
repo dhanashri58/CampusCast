@@ -11,6 +11,11 @@ async function loginUser(username, password) {
 
   const users = await db.query('SELECT * FROM users WHERE username = ?', [username]);
 
+
+
+
+
+  
   // Always run bcrypt.compare even when the user is not found.
   // This prevents timing-based username enumeration attacks.
   const DUMMY_HASH = '$2b$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ012345';

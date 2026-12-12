@@ -168,6 +168,12 @@ async function acknowledgeAlert(alertId, userId) {
     };
   }
 
+
+
+
+
+  
+//6. Layer 7 Application ACK (Reliable Delivery)
   // Update status to ACKNOWLEDGED
   await db.query(
     `UPDATE alert_delivery 
